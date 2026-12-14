@@ -69,6 +69,12 @@ const FRAMES = [
   { id: 'hearts', label: '💖 قلوب' },
 ];
 
+const CUTE_STICKERS = [
+  '🐻', '🧸', '🐰', '🐇', '🐼', '🐨', '🐱', '🐶',
+  '🦊', '🐥', '🦄', '🐑', '🐸', '🦋', '🐞', '🐝',
+  '🎀', '💖', '🌸', '⭐', '🌈', '☁️', '🍓', '🍭',
+];
+
 const FRAME_EMOJI = { flowers: '🌸', stars: '⭐', hearts: '💖' };
 
 /* ------------------------------------------------------------------ */
@@ -77,8 +83,12 @@ const FRAME_EMOJI = { flowers: '🌸', stars: '⭐', hearts: '💖' };
 
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
+// \u00A0 (non-breaking space) keeps "1 400" as one number inside right-to-left text,
+// and \u200F makes sure the currency sits on the correct side.
 const fmt = (n) =>
-  String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' دج';
+  '\u200F' +
+  String(Math.round(Number(n) || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00A0') +
+  '\u00A0دج';
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -140,7 +150,18 @@ function Sticker({ s, w, h, editable, selected, onSelect, onMove, onDragState })
     height: size,
   };
 
-  const img = (
+  const img = s.emoji ? (
+    <View
+      style={[
+        { flex: 1, alignItems: 'center', justifyContent: 'center' },
+        selected && editable && { borderWidth: 2, borderColor: '#FF5FA2', borderRadius: 14, borderStyle: 'dashed' },
+      ]}
+    >
+      <Text style={{ fontSize: size * 0.78, lineHeight: size * 0.95, includeFontPadding: false }}>
+        {s.emoji}
+      </Text>
+    </View>
+  ) : (
     <Image
       source={{ uri: s.uri }}
       style={[
@@ -307,6 +328,18 @@ function Editor({ initial, onSave, onCancel }) {
     }
   };
 
+  const addEmojiSticker = (emoji) => {
+    const sticker = {
+      id: uid(),
+      emoji,
+      x: 0.1 + Math.random() * 0.5,
+      y: 0.15 + Math.random() * 0.3,
+      size: 0.24,
+    };
+    setNote((n) => ({ ...n, stickers: [...n.stickers, sticker] }));
+    setSelected(sticker.id);
+  };
+
   const moveSticker = (id, x, y) =>
     setNote((n) => ({
       ...n,
@@ -448,6 +481,18 @@ function Editor({ initial, onSave, onCancel }) {
           <TouchableOpacity style={styles.stickerBtn} onPress={addSticker}>
             <Text style={styles.stickerBtnText}>📷 أضيفي صورة من المعرض</Text>
           </TouchableOpacity>
+          <Text style={[styles.label, { marginTop: 10 }]}>ملصقات لطيفة 🐻🐰</Text>
+          <View style={styles.chipsRow}>
+            {CUTE_STICKERS.map((e) => (
+              <TouchableOpacity
+                key={e}
+                style={styles.emojiBtn}
+                onPress={() => addEmojiSticker(e)}
+              >
+                <Text style={{ fontSize: 28 }}>{e}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
           <Text style={styles.hint}>اسحبي الملصق بإصبعك لتحريكه داخل الملاحظة</Text>
 
           <NoteCanvas
@@ -788,6 +833,10 @@ const styles = StyleSheet.create({
   colorDot: { width: 38, height: 38, borderRadius: 19, borderWidth: 2, borderColor: '#fff', elevation: 2 },
   colorDotOn: { borderColor: PINK, borderWidth: 3 },
 
+  emojiBtn: {
+    width: 52, height: 52, borderRadius: 16, backgroundColor: '#fff',
+    borderWidth: 2, borderColor: '#FFD6E8', alignItems: 'center', justifyContent: 'center',
+  },
   stickerBtn: {
     backgroundColor: '#E8D6FF', borderRadius: 18, paddingVertical: 12, alignItems: 'center',
   },
