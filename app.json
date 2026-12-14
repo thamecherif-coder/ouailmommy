@@ -2,14 +2,18 @@
   "expo": {
     "name": "OuailMommy",
     "slug": "ouailmommy",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "android": {
       "package": "com.ouailmommy.app",
       "permissions": [
+        "POST_NOTIFICATIONS",
+        "READ_EXTERNAL_STORAGE",
         "READ_MEDIA_IMAGES",
-        "READ_EXTERNAL_STORAGE"
+        "USE_BIOMETRIC",
+        "USE_FINGERPRINT",
+        "VIBRATE"
       ],
       "adaptiveIcon": {
         "foregroundImage": "./adaptive-icon.png",
@@ -21,6 +25,12 @@
         "expo-image-picker",
         {
           "photosPermission": "OuailMommy needs your photos to use them as stickers."
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#FF5FA2"
         }
       ]
     ],
