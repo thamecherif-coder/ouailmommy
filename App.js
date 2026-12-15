@@ -26,6 +26,9 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as DocumentPicker from 'expo-document-picker';
 import { DateTimePickerAndroid } from '@react-native-community/datetimepicker';
+import PUZZLES from './puzzles';
+import { BANK } from './bank';
+import { buildGrid, keyOf, normTyped, generatePuzzle, verifyPuzzle } from './crossword';
 
 /* ------------------------------------------------------------------ */
 /*  Constants                                                          */
@@ -36,6 +39,7 @@ const K_INDEX = 'om2_index';
 const K_NOTE = 'om2_note_';
 const K_SETTINGS = 'om2_settings';
 const K_STUDY = 'om2_study';
+const K_GAMES = 'om2_games';
 const PREVIEW_H = 210;
 
 const CATEGORIES = [
@@ -43,6 +47,7 @@ const CATEGORIES = [
   { id: 'daily', label: 'احلامي اليومية', emoji: '🌈' },
   { id: 'eye', label: 'احلامي الاوفتالمولوجية', emoji: '👁️' },
   { id: 'recipe', label: 'وصفات سانشارلية', emoji: '🧁' },
+  { id: 'games', label: 'لعبوباتي', emoji: '🎮' },
 ];
 
 const COLORS = [
@@ -478,6 +483,34 @@ function makeStyles(t) {
     lockTitle: { fontSize: 26, fontWeight: '900', color: t.accent, marginTop: 10 },
     swatch: { width: 46, height: 46, borderRadius: 23, borderWidth: 3, borderColor: '#fff', elevation: 2 },
     swatchOn: { borderColor: t.accent },
+
+    cell: {
+      backgroundColor: t.card, borderWidth: 1, borderColor: t.border,
+      alignItems: 'center', justifyContent: 'center',
+    },
+    cellText: { fontWeight: '800', color: t.text, textAlign: 'center' },
+    cellNum: { position: 'absolute', top: 0, right: 2, color: t.soft, fontWeight: '700' },
+    clueBar: {
+      flexDirection: 'row-reverse', alignItems: 'center', gap: 6, backgroundColor: t.highlight,
+      borderRadius: 16, paddingHorizontal: 8, paddingVertical: 8, marginTop: 4,
+    },
+    clueText: { flex: 1, fontSize: 15, fontWeight: '800', color: t.highlightText, textAlign: 'right' },
+    clueArrow: {
+      width: 34, height: 34, borderRadius: 17, backgroundColor: t.card,
+      alignItems: 'center', justifyContent: 'center',
+    },
+    clueArrowText: { fontSize: 14, color: t.accent, fontWeight: '900' },
+    toolRow: { flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6, marginTop: 8 },
+    toolChip: {
+      backgroundColor: t.card, borderRadius: 14, paddingHorizontal: 10, paddingVertical: 6,
+      borderWidth: 1.5, borderColor: t.border,
+    },
+    toolChipText: { fontSize: 12, fontWeight: '800', color: t.text },
+    numBadge: {
+      minWidth: 28, height: 28, borderRadius: 14, backgroundColor: t.chipOn,
+      alignItems: 'center', justifyContent: 'center', paddingHorizontal: 4,
+    },
+    numBadgeText: { fontSize: 13, fontWeight: '900', color: t.text },
   });
 }
 
@@ -1842,12 +1875,522 @@ function LockScreen({ onUnlock }) {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Games: crosswords (لعبوباتي)                                       */
+/* ------------------------------------------------------------------ */
+
+const THEME_CHOICES = [
+  { id: 'mix', title: 'منوعات', emoji: '🌈', mains: [], fillers: null },
+  { id: 'cartoon', title: 'عالم الكرتون', emoji: '🎬', mains: ['c'], fillers: ['g', 'f', 'n', 'u', 'w'] },
+  { id: 'med', title: 'الطب والصحة', emoji: '🩺', mains: ['m'], fillers: ['e', 'x', 'n', 'f', 'g'] },
+  { id: 'eye', title: 'طب العيون', emoji: '👁️', mains: ['e', 'm'], fillers: ['x', 'n', 'g'] },
+  { id: 'sport', title: 'عالم الرياضة', emoji: '⚽', mains: ['s'], fillers: ['a', 'w', 'g', 'n'] },
+  { id: 'dz', title: 'الجزائر بلدي', emoji: '🇩🇿', mains: ['a', 'f'], fillers: ['w', 'h', 'g', 'n', 's'] },
+  { id: 'sci', title: 'علوم وفضاء', emoji: '🚀', mains: ['x', 'n'], fillers: ['g', 'w', 'm'] },
+  { id: 'cult', title: 'ثقافة وتاريخ', emoji: '📚', mains: ['u', 'h', 'w'], fillers: ['g', 'a', 'x'] },
+  { id: 'food', title: 'أكل وطبيعة', emoji: '🍓', mains: ['f', 'n', 'c'], fillers: ['g', 'u', 'w'] },
+];
+
+const gridCache = {};
+const gridOf = (p) => gridCache[p.id] || (gridCache[p.id] = buildGrid(p));
+
+const percentDone = (p, cells) => {
+  const all = Object.values(gridOf(p).cells);
+  if (!all.length || !cells) return 0;
+  let ok = 0;
+  all.forEach((c) => {
+    if (cells[c.id] && keyOf(cells[c.id]) === keyOf(c.ch)) ok++;
+  });
+  return ok / all.length;
+};
+
+function CrosswordModal({ puzzle, saved, onProgress, onClose }) {
+  const { s, t } = useApp();
+  const G = useMemo(() => gridOf(puzzle), [puzzle]);
+  const ordered = useMemo(
+    () =>
+      [...G.words].sort(
+        (a, b) => (a.dir === b.dir ? 0 : a.dir === 'A' ? -1 : 1) || a.n - b.n
+      ),
+    [G]
+  );
+
+  const [cells, setCells] = useState((saved && saved.cells) || {});
+  const first = ordered[0];
+  const [sel, setSel] = useState(first ? first.ids[0] : '');
+  const [dir, setDir] = useState(first ? first.dir : 'A');
+  const [zoom, setZoom] = useState(34);
+  const [check, setCheck] = useState(false);
+  const inputRef = useRef(null);
+  const hRef = useRef(null);
+  const selRef = useRef(sel);
+  const dirRef = useRef(dir);
+  const solvedRef = useRef(!!(saved && saved.solved));
+  selRef.current = sel;
+  dirRef.current = dir;
+
+  const wordFor = (id, d) => {
+    const c = G.cells[id];
+    if (!c) return null;
+    const a = d === 'A' ? c.a : c.d;
+    const b = d === 'A' ? c.d : c.a;
+    const wi = a >= 0 ? a : b;
+    return wi >= 0 ? G.words[wi] : null;
+  };
+
+  const cw = wordFor(sel, dir);
+  const edir = cw ? cw.dir : dir;
+  const inWord = {};
+  if (cw) cw.ids.forEach((id) => (inWord[id] = true));
+
+  const isRight = (id) => cells[id] && keyOf(cells[id]) === keyOf(G.cells[id].ch);
+  const wordDone = (w) => w.ids.every((id) => isRight(id));
+  const total = Object.keys(G.cells).length;
+  const rightCount = Object.keys(G.cells).filter((id) => isRight(id)).length;
+
+  /* save + detect completion */
+  useEffect(() => {
+    const done = total > 0 && rightCount === total;
+    const timer = setTimeout(() => onProgress(cells, done || solvedRef.current), 300);
+    if (done && !solvedRef.current) {
+      solvedRef.current = true;
+      Alert.alert('🎉🎉 أحسنتِ!', 'حللتِ اللغز بالكامل! 💖', [
+        { text: 'لغز آخر', onPress: onClose },
+        { text: 'تم' },
+      ]);
+    }
+    return () => clearTimeout(timer);
+  }, [cells]);
+
+  const openKeyboard = () => {
+    const i = inputRef.current;
+    if (!i) return;
+    i.blur();
+    setTimeout(() => i.focus(), 60);
+  };
+
+  const onCell = (id) => {
+    const c = G.cells[id];
+    if (id === sel) {
+      if (c.a >= 0 && c.d >= 0) setDir(edir === 'A' ? 'D' : 'A');
+    } else {
+      setSel(id);
+      if (dir === 'A' && c.a < 0) setDir('D');
+      else if (dir === 'D' && c.d < 0) setDir('A');
+    }
+    openKeyboard();
+  };
+
+  const onType = (text) => {
+    let cur = selRef.current;
+    let d = dirRef.current;
+    const updates = {};
+    Array.from(text || '').forEach((raw) => {
+      const ch = normTyped(raw);
+      if (!ch || !G.cells[cur]) return;
+      updates[cur] = ch;
+      const w = wordFor(cur, d);
+      if (w) {
+        const k = w.ids.indexOf(cur);
+        if (k < w.ids.length - 1) cur = w.ids[k + 1];
+        d = w.dir;
+      }
+    });
+    if (Object.keys(updates).length) {
+      selRef.current = cur;
+      dirRef.current = d;
+      setCells((p) => ({ ...p, ...updates }));
+      setSel(cur);
+      setDir(d);
+    }
+  };
+
+  const onKey = (e) => {
+    if (e.nativeEvent.key !== 'Backspace') return;
+    const w = wordFor(sel, dir);
+    if (cells[sel]) {
+      setCells((p) => {
+        const n = { ...p };
+        delete n[sel];
+        return n;
+      });
+    } else if (w) {
+      const k = w.ids.indexOf(sel);
+      if (k > 0) {
+        const prev = w.ids[k - 1];
+        setCells((p) => {
+          const n = { ...p };
+          delete n[prev];
+          return n;
+        });
+        setSel(prev);
+      }
+    }
+  };
+
+  const selectWord = (w) => {
+    const target = w.ids.find((id) => !cells[id]) || w.ids[0];
+    setSel(target);
+    setDir(w.dir);
+    openKeyboard();
+  };
+
+  const step = (delta) => {
+    if (!ordered.length) return;
+    const idx = cw ? ordered.findIndex((w) => w.i === cw.i) : 0;
+    selectWord(ordered[(idx + delta + ordered.length) % ordered.length]);
+  };
+
+  const revealLetter = () => {
+    if (!G.cells[sel]) return;
+    setCells((p) => ({ ...p, [sel]: G.cells[sel].ch }));
+  };
+  const revealWord = () => {
+    if (!cw) return;
+    setCells((p) => {
+      const n = { ...p };
+      cw.ids.forEach((id) => (n[id] = G.cells[id].ch));
+      return n;
+    });
+  };
+  const clearWrong = () =>
+    setCells((p) => {
+      const n = {};
+      Object.keys(p).forEach((id) => {
+        if (G.cells[id] && keyOf(p[id]) === keyOf(G.cells[id].ch)) n[id] = p[id];
+      });
+      return n;
+    });
+  const resetAll = () =>
+    Alert.alert('البدء من جديد', 'سيتم مسح كل ما كتبتِه في هذا اللغز. متأكدة؟', [
+      { text: 'لا', style: 'cancel' },
+      {
+        text: 'نعم',
+        style: 'destructive',
+        onPress: () => {
+          solvedRef.current = false;
+          setCells({});
+        },
+      },
+    ]);
+
+  const cs = zoom;
+  const rowsArr = [];
+  for (let r = 0; r < G.rows; r++) rowsArr.push(r);
+  const colsArr = [];
+  for (let x = 0; x < G.cols; x++) colsArr.push(x);
+
+  const renderCell = (r, x) => {
+    const id = r + ',' + x;
+    const c = G.cells[id];
+    if (!c) return <View key={x} style={{ width: cs, height: cs }} />;
+    const letter = cells[id] || '';
+    const isSel = id === sel;
+    const inW = inWord[id];
+    const wrong = check && letter && !isRight(id);
+    const right = check && letter && isRight(id);
+    return (
+      <TouchableOpacity
+        key={x}
+        activeOpacity={0.8}
+        onPress={() => onCell(id)}
+        style={[
+          s.cell,
+          { width: cs, height: cs },
+          inW && { backgroundColor: t.chipOn },
+          isSel && { backgroundColor: t.accent, borderColor: t.accent },
+        ]}
+      >
+        {c.num ? (
+          <Text style={[s.cellNum, { fontSize: Math.max(8, cs * 0.27) }, isSel && { color: t.onAccent }]}>
+            {c.num}
+          </Text>
+        ) : null}
+        <Text
+          style={[
+            s.cellText,
+            { fontSize: cs * 0.56 },
+            isSel && { color: t.onAccent },
+            wrong && { color: '#E53935' },
+            right && !isSel && { color: '#2E9E5B' },
+          ]}
+        >
+          {letter}
+        </Text>
+      </TouchableOpacity>
+    );
+  };
+
+  const across = G.words.filter((w) => w.dir === 'A').sort((a, b) => a.n - b.n);
+  const down = G.words.filter((w) => w.dir === 'D').sort((a, b) => a.n - b.n);
+
+  const clueRow = (w) => (
+    <TouchableOpacity key={w.i} style={s.itemRow} onPress={() => selectWord(w)}>
+      <View style={[s.numBadge, cw && cw.i === w.i && { backgroundColor: t.accent }]}>
+        <Text style={[s.numBadgeText, cw && cw.i === w.i && { color: t.onAccent }]}>{w.n}</Text>
+      </View>
+      <Text style={[s.itemText, wordDone(w) && s.itemDone]}>
+        {wordDone(w) ? '✅ ' : ''}{w.clue} ({w.len})
+      </Text>
+    </TouchableOpacity>
+  );
+
+  const tool = (label, onPress, extra) => (
+    <TouchableOpacity style={[s.toolChip, extra]} onPress={onPress}>
+      <Text style={s.toolChipText}>{label}</Text>
+    </TouchableOpacity>
+  );
+
+  return (
+    <Modal visible animationType="slide" onRequestClose={onClose}>
+      <SafeAreaView style={s.modalWrap}>
+        <View style={{ paddingHorizontal: 12, paddingTop: 8 }}>
+          <View style={[s.addRow, { justifyContent: 'space-between' }]}>
+            <Text style={[s.panelTitle, { flex: 1 }]}>{puzzle.emoji} {puzzle.title}</Text>
+            <TouchableOpacity style={s.headerBtn} onPress={onClose}>
+              <Text style={{ fontSize: 18 }}>✖️</Text>
+            </TouchableOpacity>
+          </View>
+          <Bar value={total ? rightCount / total : 0} />
+
+          <View style={s.clueBar}>
+            <TouchableOpacity onPress={() => step(-1)} style={s.clueArrow}>
+              <Text style={s.clueArrowText}>▶</Text>
+            </TouchableOpacity>
+            <Text style={s.clueText} numberOfLines={3}>
+              {cw
+                ? `${cw.n} ${cw.dir === 'A' ? 'أفقي ⬅️' : 'عمودي ⬇️'} (${cw.len} حروف): ${cw.clue}`
+                : 'اضغطي على أي مربع'}
+            </Text>
+            <TouchableOpacity onPress={() => step(1)} style={s.clueArrow}>
+              <Text style={s.clueArrowText}>◀</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={s.toolRow}>
+            {tool('⌨️ الكتابة', openKeyboard)}
+            {tool('💡 حرف', revealLetter)}
+            {tool('💡 كلمة', revealWord)}
+            {tool(check ? '✔️ إخفاء التحقق' : '✔️ تحقق', () => setCheck(!check), check && { backgroundColor: t.highlight })}
+            {tool('🧹 الأخطاء', clearWrong)}
+            {tool('➕', () => setZoom(Math.min(52, zoom + 6)))}
+            {tool('➖', () => setZoom(Math.max(22, zoom - 6)))}
+            {tool('↺ من جديد', resetAll)}
+          </View>
+
+          <TextInput
+            ref={inputRef}
+            value=""
+            onChangeText={onType}
+            onKeyPress={onKey}
+            autoCorrect={false}
+            autoCapitalize="none"
+            spellCheck={false}
+            caretHidden
+            contextMenuHidden
+            importantForAutofill="no"
+            style={{ position: 'absolute', top: 0, left: 0, width: 1, height: 1, opacity: 0 }}
+          />
+        </View>
+
+        <ScrollView contentContainerStyle={{ paddingBottom: 380 }} keyboardShouldPersistTaps="always">
+          <ScrollView
+            horizontal
+            ref={hRef}
+            onContentSizeChange={(w) => hRef.current && hRef.current.scrollTo({ x: w, animated: false })}
+            keyboardShouldPersistTaps="always"
+            showsHorizontalScrollIndicator
+          >
+            <View style={{ padding: 10 }}>
+              {rowsArr.map((r) => (
+                <View key={r} style={{ flexDirection: 'row-reverse' }}>
+                  {colsArr.map((x) => renderCell(r, x))}
+                </View>
+              ))}
+            </View>
+          </ScrollView>
+
+          <View style={{ paddingHorizontal: 14 }}>
+            <Text style={s.label}>⬅️ أفقي</Text>
+            {across.map(clueRow)}
+            <Text style={s.label}>⬇️ عمودي</Text>
+            {down.map(clueRow)}
+            <TouchableOpacity style={[s.softBtn, { marginTop: 20 }]} onPress={onClose}>
+              <Text style={s.softBtnText}>📚 اختاري لغزاً آخر (تقدمك محفوظ)</Text>
+            </TouchableOpacity>
+          </View>
+        </ScrollView>
+      </SafeAreaView>
+    </Modal>
+  );
+}
+
+function GamesView({ games, setGames }) {
+  const { s, t } = useApp();
+  const [playing, setPlaying] = useState(null);
+  const [picking, setPicking] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  const all = PUZZLES.concat(games.custom || []);
+  const current = playing ? all.find((p) => p.id === playing) : null;
+
+  const saveProgress = (id, cells, solved) =>
+    setGames((g) => ({ ...g, progress: { ...g.progress, [id]: { cells, solved } } }));
+
+  const resetPuzzle = (p) =>
+    Alert.alert('البدء من جديد', `مسح تقدمك في «${p.title}»؟`, [
+      { text: 'لا', style: 'cancel' },
+      {
+        text: 'نعم',
+        style: 'destructive',
+        onPress: () =>
+          setGames((g) => {
+            const pr = { ...g.progress };
+            delete pr[p.id];
+            return { ...g, progress: pr };
+          }),
+      },
+    ]);
+
+  const removeCustom = (p) =>
+    Alert.alert('حذف اللغز', 'هل أنتِ متأكدة؟', [
+      { text: 'لا', style: 'cancel' },
+      {
+        text: 'نعم',
+        style: 'destructive',
+        onPress: () =>
+          setGames((g) => {
+            const pr = { ...g.progress };
+            delete pr[p.id];
+            return { ...g, progress: pr, custom: g.custom.filter((x) => x.id !== p.id) };
+          }),
+      },
+    ]);
+
+  const makeNew = (choice) => {
+    setPicking(false);
+    setBusy(true);
+    setTimeout(() => {
+      try {
+        let res = null;
+        for (let k = 0; k < 3 && !res; k++) {
+          const cand = generatePuzzle(BANK, {
+            size: 15,
+            mains: choice.mains,
+            fillers: choice.fillers,
+            timeMs: 2500,
+            minTries: 30,
+            mainBonus: choice.mains.length ? 7 : 0,
+          });
+          if (verifyPuzzle(cand).length === 0 && cand.words.length >= 25) res = cand;
+        }
+        if (!res) {
+          Alert.alert('تعذر إنشاء لغز، حاولي مرة أخرى');
+        } else {
+          const p = {
+            id: 'c' + uid(),
+            title: choice.title + ' (عشوائي)',
+            emoji: '🎲',
+            rows: res.rows,
+            cols: res.cols,
+            words: res.words.map((w) => ({ dir: w.dir, r: w.r, x: w.x, ans: w.ans, clue: w.clue })),
+          };
+          setGames((g) => ({ ...g, custom: [p, ...(g.custom || [])].slice(0, 12) }));
+          setPlaying(p.id);
+        }
+      } catch (e) {
+        Alert.alert('تعذر إنشاء لغز، حاولي مرة أخرى');
+      }
+      setBusy(false);
+    }, 80);
+  };
+
+  return (
+    <View>
+      <View style={s.panel}>
+        <Text style={s.panelTitle}>🎮 لعبوباتي — الكلمات المتقاطعة</Text>
+        <Text style={[s.stripText, { marginTop: 4 }]}>
+          اضغطي على المربع ثم اكتبي الحرف بلوحة المفاتيح. تقدمك يُحفظ تلقائياً، وإذا كان اللغز صعباً اختاري لغزاً آخر أو أنشئي لغزاً جديداً.
+        </Text>
+        <TouchableOpacity
+          style={[s.softBtn, { marginTop: 10, backgroundColor: t.accent }]}
+          onPress={() => setPicking(!picking)}
+          disabled={busy}
+        >
+          <Text style={[s.softBtnText, { color: t.onAccent }]}>
+            {busy ? '⏳ جاري تحضير لغز جديد…' : '🎲 لغز جديد بكلمات مختلفة'}
+          </Text>
+        </TouchableOpacity>
+        {picking && (
+          <View style={[s.chipsRow, { marginTop: 10 }]}>
+            {THEME_CHOICES.map((c) => (
+              <TouchableOpacity key={c.id} style={s.chip} onPress={() => makeNew(c)}>
+                <Text style={s.chipText}>{c.emoji} {c.title}</Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
+      </View>
+
+      {all.map((p) => {
+        const pr = games.progress[p.id];
+        const pct = pr ? percentDone(p, pr.cells) : 0;
+        const started = pr && Object.keys(pr.cells || {}).length > 0;
+        return (
+          <View key={p.id} style={s.cardItem}>
+            <Text style={s.cardQ}>
+              {p.emoji} {p.title} {pr && pr.solved ? '✅' : ''}
+            </Text>
+            <Text style={s.cardA}>
+              {p.words.length} كلمة · {p.rows}×{p.cols} ·{' '}
+              {pr && pr.solved ? 'محلول' : started ? `قيد اللعب ${Math.round(pct * 100)}%` : 'جديد'}
+            </Text>
+            {started ? <Bar value={pct} /> : null}
+            <View style={s.cardActions}>
+              <TouchableOpacity
+                style={[s.miniBtn, { backgroundColor: t.chipOn }]}
+                onPress={() => setPlaying(p.id)}
+              >
+                <Text style={s.miniText}>{started ? '▶️ متابعة' : '▶️ ابدئي'}</Text>
+              </TouchableOpacity>
+              {started ? (
+                <TouchableOpacity style={s.miniBtn} onPress={() => resetPuzzle(p)}>
+                  <Text style={s.miniText}>🔄 من جديد</Text>
+                </TouchableOpacity>
+              ) : null}
+              {p.id.charAt(0) === 'c' ? (
+                <TouchableOpacity
+                  style={[s.miniBtn, { backgroundColor: t.danger }]}
+                  onPress={() => removeCustom(p)}
+                >
+                  <Text style={s.miniText}>🗑️ حذف</Text>
+                </TouchableOpacity>
+              ) : null}
+            </View>
+          </View>
+        );
+      })}
+
+      {current && (
+        <CrosswordModal
+          key={current.id}
+          puzzle={current}
+          saved={games.progress[current.id]}
+          onProgress={(cells, solved) => saveProgress(current.id, cells, solved)}
+          onClose={() => setPlaying(null)}
+        />
+      )}
+    </View>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 /*  App                                                                */
 /* ------------------------------------------------------------------ */
 
 export default function App() {
   const [notes, setNotes] = useState([]);
   const [study, setStudyState] = useState(DEFAULT_STUDY);
+  const [games, setGames] = useState({ progress: {}, custom: [] });
   const [months, setMonths] = useState(12);
   const [themeKey, setThemeKey] = useState('pink');
   const [lock, setLock] = useState(false);
@@ -1888,6 +2431,7 @@ export default function App() {
       let loadedNotes = [];
       let settings = {};
       let st = DEFAULT_STUDY;
+      let gm = { progress: {}, custom: [] };
       try {
         const idxRaw = await AsyncStorage.getItem(K_INDEX);
         if (idxRaw) {
@@ -1911,9 +2455,12 @@ export default function App() {
         if (sRaw) settings = { ...settings, ...JSON.parse(sRaw) };
         const stRaw = await AsyncStorage.getItem(K_STUDY);
         if (stRaw) st = { ...DEFAULT_STUDY, ...JSON.parse(stRaw) };
+        const gRaw = await AsyncStorage.getItem(K_GAMES);
+        if (gRaw) gm = { ...gm, ...JSON.parse(gRaw) };
       } catch (e) {}
       setNotes(loadedNotes);
       setStudyState(st);
+      setGames(gm);
       if (settings.months) setMonths(settings.months);
       if (settings.theme && THEMES[settings.theme]) setThemeKey(settings.theme);
       if (settings.lock) {
@@ -1956,6 +2503,11 @@ export default function App() {
     if (!loaded) return;
     AsyncStorage.setItem(K_STUDY, JSON.stringify(study)).catch(() => {});
   }, [study, loaded]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    AsyncStorage.setItem(K_GAMES, JSON.stringify(games)).catch(() => {});
+  }, [games, loaded]);
 
   /* ---------- auto lock when coming back after a while ---------- */
   useEffect(() => {
@@ -2029,6 +2581,7 @@ export default function App() {
     exportedAt: new Date().toISOString(),
     notes,
     study,
+    games,
     months,
     theme: themeKey,
   });
@@ -2039,16 +2592,25 @@ export default function App() {
       const inStudy = { ...DEFAULT_STUDY, ...(data.study || {}) };
       for (const n of notes) await cancelNotif(n.notifId);
 
+      const inGames = { progress: {}, custom: [], ...(data.games || {}) };
       let merged;
       if (mode === 'replace') {
         merged = incoming;
         setStudyState(inStudy);
+        setGames(inGames);
         if (data.months) setMonths(data.months);
       } else {
         const have = new Set(notes.map((n) => n.id));
         merged = [...notes.map((n) => ({ ...n, notifId: null })), ...incoming.filter((n) => !have.has(n.id))];
         const cardIds = new Set(study.cards.map((c) => c.id));
         const topicIds = new Set(study.topics.map((c) => c.id));
+        setGames({
+          progress: { ...inGames.progress, ...games.progress },
+          custom: [
+            ...games.custom,
+            ...inGames.custom.filter((c) => !games.custom.some((x) => x.id === c.id)),
+          ].slice(0, 12),
+        });
         setStudyState({
           cards: [...study.cards, ...inStudy.cards.filter((c) => !cardIds.has(c.id))],
           topics: [...study.topics, ...inStudy.topics.filter((c) => !topicIds.has(c.id))],
@@ -2136,7 +2698,7 @@ export default function App() {
     </View>
   );
 
-  const showNotesList = tab !== 'eye' || sub === 'notes';
+  const showNotesList = tab !== 'games' && (tab !== 'eye' || sub === 'notes');
 
   if (!loaded) {
     return (
@@ -2157,19 +2719,21 @@ export default function App() {
             <TouchableOpacity style={s.headerBtn} onPress={() => setShowSettings(true)}>
               <Text style={{ fontSize: 20 }}>⚙️</Text>
             </TouchableOpacity>
-            <TouchableOpacity
-              style={s.headerBtn}
-              onPress={() => {
-                if (showSearch) setQuery('');
-                setShowSearch(!showSearch);
-              }}
-            >
-              <Text style={{ fontSize: 20 }}>{showSearch ? '✖️' : '🔍'}</Text>
-            </TouchableOpacity>
+            {tab !== 'games' && (
+              <TouchableOpacity
+                style={s.headerBtn}
+                onPress={() => {
+                  if (showSearch) setQuery('');
+                  setShowSearch(!showSearch);
+                }}
+              >
+                <Text style={{ fontSize: 20 }}>{showSearch ? '✖️' : '🔍'}</Text>
+              </TouchableOpacity>
+            )}
           </View>
         </View>
 
-        {showSearch && (
+        {showSearch && tab !== 'games' && (
           <TextInput
             style={s.searchBox}
             value={query}
@@ -2199,6 +2763,7 @@ export default function App() {
           {tab === 'eye' && renderEyeTop()}
           {tab === 'eye' && sub === 'cards' && <CardsView study={study} setStudy={setStudy} />}
           {tab === 'eye' && sub === 'topics' && <TopicsView study={study} setStudy={setStudy} />}
+          {tab === 'games' && <GamesView games={games} setGames={setGames} />}
 
           {showNotesList &&
             (list.length === 0 ? (
